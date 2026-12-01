@@ -33,6 +33,9 @@ Metadata:
           - AcpProxyImageRepository
           - AcpProxyImageTag
           - AcpProxyReplicas
+          - AcpProxyAutoscale
+          - AcpProxyAccountsPerPod
+          - AcpProxyMaxReplicas
           - AcpProxyPersistence
           - AcpProxyVolumeSize
       - Label:
@@ -74,7 +77,13 @@ Metadata:
       AcpProxyImageTag:
         default: "acp-proxy image tag (empty = chart appVersion)"
       AcpProxyReplicas:
-        default: "acp-proxy replicas"
+        default: "acp-proxy replicas (autoscale minimum)"
+      AcpProxyAutoscale:
+        default: "Autoscale pods by account count"
+      AcpProxyAccountsPerPod:
+        default: "Accounts per pod (autoscale)"
+      AcpProxyMaxReplicas:
+        default: "Max pods (autoscale ceiling)"
       AcpProxyPersistence:
         default: "Persist kiro logins on EBS"
       AcpProxyVolumeSize:
@@ -161,15 +170,15 @@ Parameters:
   AcpProxyChartRef:
     Type: String
     Description: "OCI reference of the acp-proxy Helm chart"
-    Default: "oci://ghcr.io/aws300/charts/acp-proxy"
+    Default: "oci://ghcr.io/heisnash/charts/acp-proxy"
   AcpProxyChartVersion:
     Type: String
-    Description: "acp-proxy chart version (helm --version)"
-    Default: "0.2.3"
+    Description: "acp-proxy chart version (helm --version). 0.4.0+ supports account-count autoscaling."
+    Default: "0.4.0"
   AcpProxyImageRepository:
     Type: String
     Description: "acp-proxy container image repository (linux/arm64)"
-    Default: "ghcr.io/aws300/acp-proxy-server"
+    Default: "ghcr.io/heisnash/acp-proxy"
   AcpProxyImageTag:
     Type: String
     Description: "acp-proxy image tag; empty = the chart's appVersion"
@@ -178,10 +187,33 @@ Parameters:
     Type: Number
     Description: >-
       acp-proxy pods. Kiro accounts are sharded across them through Valkey (each
-      account logs in on one pod); sessions stick to their account's pod.
+      account logs in on one pod); sessions stick to their account's pod. With
+      autoscaling on (the default) this is the MINIMUM (floor) replica count.
     Default: 2
     MinValue: 1
     MaxValue: 10
+  AcpProxyAutoscale:
+    Type: String
+    Description: >-
+      Autoscale the pod count to the number of Kiro accounts: the leader pod
+      keeps replicas = clamp(ceil(accounts / AccountsPerPod), AcpProxyReplicas,
+      MaxReplicas). Accounts are rebalanced across pods automatically. Safe here
+      because Valkey (membership) is always provisioned. Scale-down is off (it
+      reshards accounts; device-flow accounts would need re-login).
+    AllowedValues: ["true", "false"]
+    Default: "true"
+  AcpProxyAccountsPerPod:
+    Type: Number
+    Description: "Autoscaling: max Kiro accounts per pod (adds a pod per this many accounts)."
+    Default: 20
+    MinValue: 1
+    MaxValue: 100
+  AcpProxyMaxReplicas:
+    Type: Number
+    Description: "Autoscaling: hard ceiling on the pod count (safety cap)."
+    Default: 10
+    MinValue: 2
+    MaxValue: 20
   AcpProxyPersistence:
     Type: String
     Description: >-
@@ -4363,11 +4395,21 @@ Resources:
             redis=f"rediss://default:{q(props['ValkeyPassword'])}@{props['ValkeyHost']}:{props.get('ValkeyPort','6379')}"
             db=f"postgres://{props['DbUser']}:{q(props['DbPassword'])}@{props['AuroraEndpoint']}:5432/acp-proxy?sslmode=require"
             persist=str(props.get("Persistence","true")).lower()=="true"
+            minrep=int(props.get("Replicas","2"))
+            autoscale=str(props.get("Autoscale","true")).lower()=="true"
             v={"image":{"repository":props["Image"],"tag":props.get("ImageTag",""),"pullPolicy":"IfNotPresent"},
                "host":props["ConsoleHost"],"apiHost":props["ApiHost"],"rootPath":props.get("RootPath","/acp-proxy"),
                # CloudFront reaches Envoy over its HTTP listener: attach to every listener, no redirect.
                "gateway":{"listener":"","httpsRedirect":False},
-               "replicas":int(props.get("Replicas","2")),
+               # Initial/floor replica count. With autoscale on the chart keeps the
+               # live count on upgrades (lookup) and the leader owns it at runtime.
+               "replicas":minrep,
+               # Account-count autoscaling: ceil(accounts/accountsPerPod), floored
+               # at the replica count above, capped at maxReplicas. Needs Valkey
+               # (always provisioned here) and the chart's autoscale RBAC. Chart
+               # >= 0.4.0; ignored by older charts.
+               "autoscale":{"enabled":autoscale,"accountsPerPod":int(props.get("AccountsPerPod","20")),
+                            "minReplicas":minrep,"maxReplicas":int(props.get("MaxReplicas","10"))},
                "persistence":{"enabled":persist,"storageClass":props.get("StorageClass",""),"size":props.get("VolumeSize","20Gi")},
                "nodeSelector":{"kubernetes.io/arch":"arm64"},
                # Replicas in different AZs; each EBS volume's PV node affinity then
@@ -4485,6 +4527,9 @@ Resources:
       ApiHost: !GetAtt GlobalAccelerator.DualStackDnsName
       RootPath: /acp-proxy
       Replicas: !Ref AcpProxyReplicas
+      Autoscale: !Ref AcpProxyAutoscale
+      AccountsPerPod: !Ref AcpProxyAccountsPerPod
+      MaxReplicas: !Ref AcpProxyMaxReplicas
       Persistence: !Ref AcpProxyPersistence
       StorageClass: acp-proxy-gp3
       VolumeSize: !Sub "${AcpProxyVolumeSize}Gi"

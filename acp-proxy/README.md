@@ -430,3 +430,23 @@ persistence: {enabled: true, storageClass: acp-proxy-gp3, size: 20Gi}
 | `/v1/messages` 报 `no enabled accounts configured` / `not logged in and auto-login disabled` | 还没加 Kiro 账号，或账号还没 Login / 需重新登录，见 [kiro-init.md](kiro-init.md) |
 | 经 CloudFront 调 API 偶发 504 | 非流式长调用超过 `CloudFrontOriginReadTimeout`；API 请走 GA（`B1`） |
 | Pod 重启后账号显示 sign-in required | `AcpProxyPersistence=false`（emptyDir），或切换过持久化；重新 Login 即可 |
+
+---
+
+## 十、副本数与自动扩缩容
+
+**默认自动扩缩容（chart 0.4.0+）。** `AcpProxyAutoscale=true` 时，leader Pod 按 Kiro 账号数自动调整副本数：
+
+```
+副本数 = clamp(ceil(启用账号数 / AcpProxyAccountsPerPod), AcpProxyReplicas, AcpProxyMaxReplicas)
+```
+
+默认 `AccountsPerPod=20`、`AcpProxyReplicas=2`（下限）、`MaxReplicas=10`：≤40 个账号跑 2 个 Pod，之后每多 20 个账号自动加 1 个 Pod，最多 10 个。账号由 Valkey 的 rendezvous 哈希在各 Pod 间自动均衡（本栈总是部署 Valkey，所以扩缩容安全）。
+
+- **扩容**自动进行（稳定 60s 后）。**缩容默认关闭**：缩容会重分片账号，被挪走的 custom（device-flow）账号需要人工重新登录。
+- 关掉自动扩缩容（固定副本数）：`AcpProxyAutoscale=false`，副本数就固定为 `AcpProxyReplicas`。
+- 分布是近似均衡，不是精确每 Pod 20 个；要留余量就把 `AccountsPerPod` 调小（如 18）。
+
+**改参数走 Stack Update，不要直接 `helm upgrade`**：每次 Stack Update，`AcpProxyDeploy` 都会用重新生成的 values 再跑一次 helm，手工改动会被覆盖。自动扩缩容开启时，chart 会在升级时用 `lookup` 保留当前实时副本数，不会把 autoscaler 调好的值重置回去。
+
+**从旧的 aws300 私有镜像线（0.2.x）迁移**到 `ghcr.io/heisnash/acp-proxy` 的完整步骤和脚本（含账号登录迁移）见 [docs/acp-proxy-upgrade-0.3.0.md](../docs/acp-proxy-upgrade-0.3.0.md)；脚本的 `--version` 可指向 `0.4.0`。注意：手动固定副本数（脚本的 `--replicas`）只在自动扩缩容关闭时有意义。
