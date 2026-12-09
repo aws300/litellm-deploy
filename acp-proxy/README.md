@@ -4,7 +4,7 @@
 
 | 应用 | 参数 | 挂载路径 | 说明 |
 |---|---|---|---|
-| **LiteLLM** v1.106.6 | `DeployLiteLLM` (默认 `true`) | `/`（UI 在 `/ui/`） | Bedrock 模型的 OpenAI / Anthropic 兼容网关，虚拟 key + 预算 |
+| **LiteLLM** v1.113.0 | `DeployLiteLLM` (默认 `true`) | `/`（UI 在 `/ui/`） | Bedrock 模型的 OpenAI / Anthropic 兼容网关，虚拟 key + 预算 |
 | **acp-proxy** 0.2.3 | `DeployAcpProxy` (默认 `true`) | `/acp-proxy/` | Anthropic Messages API 兼容代理，后端是一组 Kiro 账号（`kiro-cli acp`） |
 
 **域名约定**：后端（API）域名 = **Global Accelerator** 的域名，前端（控制台 / 管理 UI）域名 = **CloudFront** 的域名。两个域名后面是同一个 EnvoyGateway，按路径分发：`/acp-proxy*` → acp-proxy，其余 → LiteLLM。

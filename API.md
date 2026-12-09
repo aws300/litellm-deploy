@@ -1,6 +1,6 @@
 # LiteLLM API 文档（CloudNativeFormationLitellm 栈）
 
-> 适用于 `CloudNativeFormationLitellm.yaml` 部署出的 LiteLLM **v1.106.6**（chart `litellm-helm 1.106.6`）。
+> 适用于 `CloudNativeFormationLitellm.yaml` 部署出的 LiteLLM **v1.113.0**（镜像 `ghcr.io/berriai/litellm:v1.113.0`，chart `litellm-helm 1.110.4`——该 chart 已被上游停更，1.110.4 是最后一版，模板与 1.106.6 渲染结果一致）。
 > 文中实测数据来自 `us-east-1` 栈 `litellm-use1`（EKS 1.37，2026-10-29）。
 
 ## 1. 入口：Global Accelerator 与 CloudFront 两个域名提供同一套 API
@@ -32,7 +32,7 @@ Stack Outputs 的键以 `A1`–`A4` 开头，控制台按键排序时 API 地址
 
 | 路径（按顺序匹配） | 缓存策略 | TTL |
 |---|---|---|
-| `/litellm-asset-prefix/_next/static/*`（v1.106.6 UI 的 JS/CSS/字体） | `<P><E>-ui-static`（键：Host + 压缩方式） | 最少 1 天，默认 30 天（文件名带内容哈希） |
+| `/litellm-asset-prefix/_next/static/*`（v1.113.0 UI 的 JS/CSS/字体） | `<P><E>-ui-static`（键：Host + 压缩方式） | 最少 1 天，默认 30 天（文件名带内容哈希） |
 | `/ui`、`/ui/*` | `<P><E>-ui-html`（键：Host + 压缩方式） | 默认 5 分钟，最多 1 小时，遵从源站 `Cache-Control` |
 | `/v1/*` `/v2/*` `/chat/*` `/sso/*` `/key/*` `/user/*` `/team/*` `/model/*` `/spend/*` `/global/*` `/health*` `/.well-known/*` `/litellm/*` 及其他所有路径（默认行为） | 托管策略 `CachingDisabled` | 不缓存，转发全部请求头 / Cookie / 查询串（`AllViewer`） |
 

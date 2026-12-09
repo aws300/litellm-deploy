@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  CloudNativeFormation LiteLLM - one-click LiteLLM v1.106.6 stack.
+  CloudNativeFormation LiteLLM - one-click LiteLLM v1.113.0 stack.
   VPC (IPv6 dual-stack), EKS 1.37 (Auto Mode), EnvoyGateway behind an internal
   NLB (Global Accelerator) and an internal ALB (CloudFront VPC Origin); both serve
   the API and the admin UI, and no load balancer has a public IP. Cognito SSO, Aurora PostgreSQL Serverless v2,
@@ -2902,7 +2902,7 @@ Resources:
   # to another. A Host in the cache key is also always forwarded to the origin,
   # which Envoy needs to pick HTTPRoute litellm-cf.
   #   static: /litellm-asset-prefix/_next/static/* — the UI's JS / CSS / fonts
-  #     (v1.106.6 serves them under that prefix, not under /ui/: the HTML
+  #     (v1.113.0 serves them under that prefix, not under /ui/: the HTML
   #     references 28 of them); content-hashed file names, immutable; at least
   #     1 day even though LiteLLM sends no Cache-Control.
   #   html: /ui, /ui/* — the UI pages; 5 min by default so an upgrade shows up
@@ -3476,7 +3476,7 @@ Resources:
               from litellm.litellm_core_utils import url_utils as _url_utils
               from litellm.constants import LITELLM_PROXY_MASTER_KEY_ALIAS
               from litellm.integrations.custom_logger import CustomLogger
-              from litellm.proxy._types import ProxyException
+              from litellm.proxy._types import LitellmUserRoles, ProxyException, UserAPIKeyAuth
               from litellm.proxy.auth import user_api_key_auth as _auth
               from litellm.proxy.auth.route_checks import RouteChecks
 
@@ -3497,11 +3497,15 @@ Resources:
                   if getattr(user_api_key_dict, "api_key", None) != LITELLM_PROXY_MASTER_KEY_ALIAS:
                       return
                   route = _auth.get_request_route(request=request)
+                  method = (request.scope.get("method") or "").upper()
+                  # The model list is public anyway; v1.113.0 counts /v1/models as an LLM
+                  # route, which would refuse the master key the read everyone else gets.
+                  if route in PUBLIC_ROUTES and method in _READ_METHODS:
+                      return
                   if RouteChecks.is_llm_api_route(route=route):
                       raise _deny(route, "model calls need a virtual key")
                   # The WebSocket path builds a synthetic scope without "method"; it only
                   # serves realtime (an LLM route, refused above), so treat it as a write.
-                  method = (request.scope.get("method") or "").upper()
                   if method not in _READ_METHODS:
                       raise _deny(route, f"{method or 'non-HTTP'} is not allowed")
 
@@ -3523,9 +3527,27 @@ Resources:
               _builder = getattr(_auth, "user_api_key_auth_builder", None) or _auth._user_api_key_auth_builder
               if not getattr(_builder, "_access_policy", False):
 
+                  def _is_auth_failure(error: Exception) -> bool:
+                      code = getattr(error, "code", None) or getattr(error, "status_code", None)
+                      return str(code) == "401"
+
                   async def _guarded_builder(*args, **kwargs):
-                      result = await _builder(*args, **kwargs)
                       request = kwargs.get("request", args[0] if args else None)
+                      try:
+                          result = await _builder(*args, **kwargs)
+                      except Exception as error:
+                          # v1.113.0 decides public routes in Rust (RustAuth.plan) from the
+                          # built-in list and an enterprise-only general_settings.public_routes;
+                          # the route_in_additonal_public_routes patch above is no longer
+                          # consulted there, so PUBLIC_ROUTES answered 401. Give an
+                          # unauthenticated read of them the identity RustPlan.Public returns.
+                          # On v1.106.6 the builder already returns early for them and this
+                          # never runs.
+                          route = _auth.get_request_route(request=request) if request is not None else None
+                          method = ((request.scope.get("method") if request is not None else "") or "").upper()
+                          if route in PUBLIC_ROUTES and method in _READ_METHODS and _is_auth_failure(error):
+                              return UserAPIKeyAuth(user_role=LitellmUserRoles.INTERNAL_USER_VIEW_ONLY)
+                          raise
                       _check(request, result)
                       return result
 
@@ -3886,8 +3908,10 @@ Resources:
       ChartRef: "oci://docker.litellm.ai/berriai/litellm-helm"
       # The policy callbacks (K8sAppResources: litellm-policy) patch internals of
       # this exact version: bump chart, image.tag and re-run the checks of
-      # API.md §7 together.
-      ChartVersion: "1.106.6"
+      # API.md §7 together. litellm-helm is retired upstream; 1.110.4 is its last
+      # release and renders LiteLLMValues identically to 1.106.6, so the image
+      # (image.tag below) moves on its own.
+      ChartVersion: "1.110.4"
       UserPoolId: !Ref CognitoUserPool
       ClientId: !Ref LiteLLMCognitoClient
       CognitoDomain: !Ref CognitoUserPoolDomain
@@ -3904,7 +3928,7 @@ Resources:
         GENERIC_ROLE_MAPPINGS_GROUP_CLAIM: "groups"
         GENERIC_ROLE_MAPPINGS_ROLES: "{'proxy_admin': ['admin']}"
       # Static Helm values. Notes, by key:
-      #   image: v1.106.6, the tag base/ runs (base/values.yaml litellm.image.tag).
+      #   image: v1.113.0 (base/ still runs v1.106.6: base/values.yaml litellm.image.tag).
       #   masterkeySecretName: the per-stack key of K8sAppResources; read-only
       #     through access_policy.py. disable_env_credential_login: it cannot be
       #     used as the UI password either — the UI is entered through Cognito SSO.
@@ -3913,7 +3937,7 @@ Resources:
       #   store_model_in_db true + supported_db_objects: every pod reloads the
       #     objects created through the UI / API (guardrails, vector stores,
       #     agents, search tools, MCP servers, ...) from the DB every 30s. With
-      #     store_model_in_db false LiteLLM v1.106.6 reloads only search tools and
+      #     store_model_in_db false LiteLLM (v1.106.6) reloads only search tools and
       #     MCP servers, so a guardrail or agent added through the API exists on
       #     the one pod that served the request and is silently skipped by the
       #     others (found with aws-example/, 2026-10-30). `models` is NOT listed:
@@ -3946,7 +3970,7 @@ Resources:
       LiteLLMValues: !Sub
         - |
           {
-            "image": {"repository": "ghcr.io/berriai/litellm", "tag": "v1.106.6", "pullPolicy": "IfNotPresent"},
+            "image": {"repository": "ghcr.io/berriai/litellm", "tag": "v1.113.0", "pullPolicy": "IfNotPresent"},
             "masterkeySecretName": "litellm-masterkey",
             "masterkeySecretKey": "masterkey",
             "serviceAccount": {"create": false, "name": "litellm-sa"},

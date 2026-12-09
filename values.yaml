@@ -1,4 +1,10 @@
-# LiteLLM Helm values — v1.106.6 (chart oci://docker.litellm.ai/berriai/litellm-helm 1.106.6)
+# LiteLLM Helm values — v1.113.0 (chart oci://docker.litellm.ai/berriai/litellm-helm 1.110.4)
+#
+# The image is pinned apart from the chart: upstream retired litellm-helm after
+# 1.110.4 (its successor, litellm/deploy/helm/litellm 1.0.0, is unpublished and
+# has different values), and 1.110.4 renders these values identically to 1.106.6.
+# The v1.113.0 entrypoint still runs the monolithic proxy when the first arg
+# starts with "-", which is what `args` below does.
 #
 # The standalone-Helm form of what CloudNativeFormationLitellm.yaml deploys
 # (resource LiteLLMDeploy, whose LiteLLMValues JSON is the source of these
@@ -16,7 +22,7 @@
 #   kubectl create configmap litellm-policy -n litellm \
 #     --from-file=../base/scripts/litellm/access_policy.py
 #   helm upgrade --install litellm oci://docker.litellm.ai/berriai/litellm-helm \
-#     --version 1.106.6 -n litellm -f values.yaml
+#     --version 1.110.4 -n litellm -f values.yaml
 #
 # and replace every <...> below. Bedrock credentials come from ServiceAccount
 # litellm-sa (EKS Pod Identity / IRSA; bedrock:InvokeModel* and
@@ -36,7 +42,7 @@
 
 image:
   repository: ghcr.io/berriai/litellm
-  tag: v1.106.6
+  tag: v1.113.0
   pullPolicy: IfNotPresent
 
 # Existing Secret (see above); the chart then creates no master-key Secret.
@@ -183,7 +189,7 @@ proxy_config:
     # The master key cannot be the UI password; the UI is entered through SSO.
     disable_env_credential_login: true
     # Every pod reloads UI / API-created guardrails, vector stores, agents,
-    # search tools, MCP servers ... from the DB (with false, v1.106.6 reloads only
+    # search tools, MCP servers ... from the DB (with false, v1.106.6 — where this was found — reloads only
     # search tools and MCP, so the others exist on one pod only). `models` is not
     # listed: model_list below stays the whole catalogue.
     store_model_in_db: true

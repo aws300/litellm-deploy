@@ -1,0 +1,200 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# =============================================================================
+# litellm-bedrock: cross-account Bedrock role for LiteLLM session affinity
+# =============================================================================
+#
+# WHAT THIS IS
+#   A standalone template deployed ONCE IN EACH Bedrock account (account A, B,
+#   C, ...). It creates one IAM role (default name "litellm-bedrock") that the
+#   LiteLLM pod role in the LiteLLM account assumes with sts:AssumeRole.
+#   Works as a plain stack (aws cloudformation deploy) or as a StackSet
+#   instance; it has no account- or region-specific references besides the
+#   parameters below. See docs/litellm/session-affinity/iam.md for commands.
+#
+# WHY
+#   Session affinity (docs/litellm/session-affinity.md) spreads Claude Code /
+#   Codex / opencode sessions over several Bedrock accounts and pins each
+#   session to one account so its prompt cache keeps hitting. Each account is
+#   one LiteLLM deployment whose litellm_params carry:
+#       aws_role_name:    os.environ/BEDROCK_ROLE_ARN_<X>   -> this role's ARN
+#       aws_external_id:  os.environ/BEDROCK_EXTERNAL_ID    -> ExternalId below
+#       aws_session_name: litellm-acct-<x>                  -> shows in CloudTrail
+#   No access keys are involved: the pod gets its own credentials from EKS Pod
+#   Identity (stack output PodRoleArn of CloudNativeFormationLitellm.yaml) and
+#   exchanges them for this role's temporary credentials. LiteLLM caches and
+#   refreshes them.
+#
+# TRUST POLICY
+#   - Principal is exactly one role ARN (TrustedPrincipalArn = PodRoleArn),
+#     not the whole LiteLLM account.
+#   - sts:TagSession is allowed because EKS Pod Identity sessions carry session
+#     tags (eks-cluster-name, kubernetes-namespace, ...). Without it the
+#     AssumeRole call can be denied.
+#   - Condition StringEquals sts:ExternalId guards against confused-deputy use.
+#     The ExternalId is a shared value, not a password; it lives in the
+#     litellm-env Secret and is NoEcho here so it does not show in the console.
+#   - If the pod role is deleted and recreated, IAM rewrites this principal to
+#     the old role's unique ID and the trust silently stops matching. Update
+#     the stack (same parameter value) to re-resolve the ARN.
+#
+# PERMISSIONS
+#   Copied 1:1 from the PodRole inline policy CNFPodReadOnly in
+#   CloudNativeFormationLitellm.yaml (Sid BedrockFullAccess and
+#   Sid BedrockMantleInference, Resource "*"), so a request served from
+#   account B is authorized exactly like one served from the LiteLLM account.
+#   If you change those statements in the main template, change them here too.
+#
+# SESSION DURATION
+#   Pod Identity credentials -> AssumeRole is role chaining, which AWS caps at
+#   1 hour no matter what MaxSessionDuration says. The parameter exists for
+#   callers that do not chain (e.g. a human with SSO credentials testing the
+#   role); leave it at 3600 for LiteLLM.
+#
+# WHAT THIS TEMPLATE DELIBERATELY DOES NOT DO
+#   - It does not enable model access. Each account must still have the
+#     models (Claude, GPT-6 via bedrock-mantle, GLM, Kimi, Cohere embed)
+#     enabled in the Bedrock console / agreements. A model that is not enabled
+#     usually answers 403 AccessDeniedException, which LiteLLM v1.113.0 never
+#     cools down: sessions pinned to that account keep failing over on every
+#     turn. Run the per-account preflight (session-affinity.md section 4.1)
+#     before adding an account.
+#   - It does not raise or manage Bedrock quotas (TPM/RPM); set LiteLLM
+#     deployment weights to match each account's quota instead.
+#   - It does not grant the pod role permission to assume this role. That
+#     side lives in the LiteLLM account (litellm-pod-assume-policy.json).
+#   - It does not narrow Resource to specific model / inference-profile ARNs
+#     and does not add region conditions. Doing so would make account B
+#     stricter than the LiteLLM account and turn new models into 403s only in
+#     some accounts, which affinity would hide as random cooldowns.
+#   - It grants nothing beyond Bedrock / bedrock-mantle: no S3, no logging
+#     configuration, no guardrails, no model customization, no
+#     sts:GetCallerIdentity statement (that call needs no permission).
+#   - It does not create a permissions boundary, KMS keys, CloudTrail trails
+#     or budgets. Use the account's existing guardrails for those.
+# =============================================================================
+Description: >-
+  Cross-account IAM role assumed by the LiteLLM pod role (session affinity).
+  Deploy once per Bedrock account. Grants the same Bedrock and bedrock-mantle
+  actions as the LiteLLM PodRole.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: "Trust"
+        Parameters:
+          - TrustedPrincipalArn
+          - ExternalId
+      - Label:
+          default: "Role"
+        Parameters:
+          - RoleName
+          - MaxSessionDuration
+    ParameterLabels:
+      TrustedPrincipalArn:
+        default: "LiteLLM pod role ARN (stack output PodRoleArn)"
+      ExternalId:
+        default: "sts:ExternalId shared with LiteLLM (BEDROCK_EXTERNAL_ID)"
+      RoleName:
+        default: "Role name in this account"
+      MaxSessionDuration:
+        default: "Max session duration in seconds"
+
+Parameters:
+  TrustedPrincipalArn:
+    Type: String
+    Description: >-
+      ARN of the LiteLLM pod role in the LiteLLM account, i.e. the PodRoleArn
+      output of CloudNativeFormationLitellm.yaml
+      (arn:aws:iam::<LITELLM_ACCOUNT>:role/<ProjectName><EnvironmentId>-PodRole).
+    AllowedPattern: "^arn:aws[a-z-]*:iam::[0-9]{12}:role/[\\w+=,.@/-]+$"
+    ConstraintDescription: "Must be an IAM role ARN."
+
+  ExternalId:
+    Type: String
+    NoEcho: true
+    Description: >-
+      Value LiteLLM sends as aws_external_id (Secret key BEDROCK_EXTERNAL_ID).
+      Same value in every account is fine.
+    MinLength: 2
+    MaxLength: 1224
+    AllowedPattern: "^[\\w+=,.@:/-]+$"
+    ConstraintDescription: "2-1224 chars of [A-Za-z0-9_+=,.@:/-]."
+
+  RoleName:
+    Type: String
+    Default: litellm-bedrock
+    Description: "Name of the role. Must match the ARNs in BEDROCK_ROLE_ARN_<X>."
+    AllowedPattern: "^[\\w+=,.@-]{1,64}$"
+    ConstraintDescription: "1-64 chars of [A-Za-z0-9_+=,.@-]."
+
+  MaxSessionDuration:
+    Type: Number
+    Default: 3600
+    MinValue: 3600
+    MaxValue: 43200
+    Description: >-
+      Optional. 3600-43200 seconds. Role chaining (Pod Identity -> this role)
+      is capped at 3600 by AWS regardless of this value.
+
+Resources:
+  LitellmBedrockRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: "Assumed by the LiteLLM pod role for cross-account Bedrock calls (session affinity)."
+      MaxSessionDuration: !Ref MaxSessionDuration
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LitellmPodRoleAssume
+            Effect: Allow
+            Principal:
+              AWS: !Ref TrustedPrincipalArn
+            Action:
+              - sts:AssumeRole
+              - sts:TagSession
+            Condition:
+              StringEquals:
+                sts:ExternalId: !Ref ExternalId
+      Policies:
+        - PolicyName: LitellmBedrockInvoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Same as PodRole / CNFPodReadOnly / Sid BedrockFullAccess
+              # (CloudNativeFormationLitellm.yaml).
+              - Sid: BedrockFullAccess
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                  - bedrock:ListFoundationModels
+                  - bedrock:GetFoundationModel
+                  - bedrock:ListInferenceProfiles
+                  - bedrock:GetInferenceProfile
+                Resource: "*"
+              # Same as PodRole / CNFPodReadOnly / Sid BedrockMantleInference.
+              # bedrock-mantle is a separate IAM service prefix; GPT-6 / GPT-6.1
+              # (Responses API) are authorized by bedrock-mantle:CreateInference,
+              # not bedrock:InvokeModel.
+              - Sid: BedrockMantleInference
+                Effect: Allow
+                Action:
+                  - bedrock-mantle:CreateInference
+                  - bedrock-mantle:GetInference
+                  - bedrock-mantle:CancelInference
+                  - bedrock-mantle:DeleteInference
+                  - bedrock-mantle:ListModels
+                  - bedrock-mantle:GetModel
+                Resource: "*"
+      Tags:
+        - Key: app
+          Value: litellm
+        - Key: purpose
+          Value: session-affinity
+
+Outputs:
+  RoleArn:
+    Description: "Put this into the litellm-env Secret as BEDROCK_ROLE_ARN_<X>."
+    Value: !GetAtt LitellmBedrockRole.Arn
