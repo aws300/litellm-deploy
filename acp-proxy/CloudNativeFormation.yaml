@@ -3659,7 +3659,7 @@ Resources:
         # Mounted next to config.yaml (/etc/litellm/), where LiteLLM resolves
         # callback modules; imported while config.yaml is read, so the pod does
         # not start if it fails to patch the pinned image's internals.
-        #   access_policy.py — VERBATIM copy of base/scripts/litellm/access_policy.py
+        #   access_policy.py — VERBATIM copy of ../scripts/access_policy.py
         #     (keep in sync, re-test on every image tag): the master key is
         #     read-only (GET statistics + UI login; model calls and writes such as
         #     /key/generate -> 403), so every model call goes through a virtual

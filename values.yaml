@@ -20,7 +20,7 @@
 #     --from-literal=GENERIC_CLIENT_SECRET=<cognito app client secret> \
 #     --from-literal=REDIS_PASSWORD=<valkey password>
 #   kubectl create configmap litellm-policy -n litellm \
-#     --from-file=../base/scripts/litellm/access_policy.py
+#     --from-file=scripts/access_policy.py
 #   helm upgrade --install litellm oci://docker.litellm.ai/berriai/litellm-helm \
 #     --version 1.110.4 -n litellm -f values.yaml
 #

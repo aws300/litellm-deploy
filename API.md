@@ -46,7 +46,7 @@ GA 没有缓存层（TCP 透传）。
 | **Master key**（Output `A4MasterKey`） | **只读**：`GET` 统计与信息类接口（`/model/info`、`/key/info`、`/spend/*`、`/global/*` 等）。调用模型、`/key/generate` 等写操作一律 `403`；也不能当 UI 密码登录（`disable_env_credential_login`） |
 | 无凭据 | 只有 `GET /v1/models`、`GET /models`、健康检查 |
 
-master key 只读由 `access_policy.py`（与 `base/scripts/litellm/access_policy.py` 逐字相同）实现：它包装了 LiteLLM 所有 HTTP / WebSocket / MCP 入口共用的认证函数，并在模型调用路径上再加一道 `async_pre_call_hook`。
+master key 只读由 `access_policy.py`（源文件 [`scripts/access_policy.py`](scripts/access_policy.py)，CFN 模板内嵌的是它的逐字副本）实现：它包装了 LiteLLM 所有 HTTP / WebSocket / MCP 入口共用的认证函数，并在模型调用路径上再加一道 `async_pre_call_hook`。
 
 ### 2.1 创建虚拟 key
 

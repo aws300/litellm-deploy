@@ -249,7 +249,7 @@ kubectl -n litellm exec -it deploy/litellm -- env | grep -E 'PROXY|COGNITO|CLOUD
 
 **只能用虚拟 key 调模型**，与 base 的 LiteLLM（`base/templates/labs/litellm.yaml`）同一套做法：
 
-- **Master key 只读**：`access_policy.py`（逐字复制自 `base/scripts/litellm/access_policy.py`）包装 LiteLLM 所有 HTTP / WebSocket / MCP 入口共用的认证函数：
+- **Master key 只读**：`access_policy.py`（源文件 [`scripts/access_policy.py`](scripts/access_policy.py)，CFN 模板内嵌逐字副本）包装 LiteLLM 所有 HTTP / WebSocket / MCP 入口共用的认证函数：
   - ✅ `GET` 统计 / 信息类接口（`/model/info`、`/key/info`、`/spend/*`、`/global/*` …）
   - ❌ 所有模型调用（`/v1/chat/completions`、`/v1/messages`、`/bedrock/*` 透传 …）→ 403
   - ❌ 所有写操作（`/key/generate`、`/user/new`、`/model/new` …）→ 403
