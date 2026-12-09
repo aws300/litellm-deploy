@@ -16,6 +16,7 @@
 | [`bedrock-account-role.yaml`](./session-affinity/bedrock-account-role.yaml) | 每个 Bedrock 账号部署一次的角色模板 |
 | [`litellm-pod-assume-policy.json`](./session-affinity/litellm-pod-assume-policy.json) | 挂到 LiteLLM pod 角色上的 AssumeRole 策略 |
 | [`affinity-test.sh`](./session-affinity/affinity-test.sh) | 本地验证 `router_settings`，不需要 AWS。升级镜像或改动 `router_settings` 后都要跑一遍（覆盖范围见 §8） |
+| [`scale-test.sh`](./session-affinity/scale-test.sh) | 本地验证无状态扩缩容：多个实例共享 Redis，缩容、扩容后 session 不换账号；`./scale-test.sh 1` / `./scale-test.sh 4` 分别验证两种 worker 模式（§5.5） |
 
 ---
 
@@ -23,6 +24,7 @@
 
 | 目标 | 做法 |
 |---|---|
+| LiteLLM 扩缩容无状态 | 部署形态固定为**多 pod + HPA**，**必须配置 Redis**（`router_settings.redis_*`）。pin、cooldown 和失败计数全部在 Redis 里，pod 不持有任何路由状态，可以随时增减、滚动重启。每个 pod 跑 `--num_workers 1` 或 `--num_workers 4` 两种模式之一（§5.5） |
 | 同一 session 的每一轮都打到同一个账号 | `router_settings.optional_pre_call_checks` 打开 `session_affinity`。pin 存 Redis，所有 pod、所有 worker 共享同一份 |
 | 账号**进入 cooldown** 才切换 | 只有 cooldown（或删除 deployment）会让 pin 迁走。`allowed_fails_policy` 决定什么时候进 cooldown：每个 deployment **一个计数器，所有错误类型共用**，存在 Redis 里，统计所有 pod、所有 session 的失败；窗口从第一次失败开始、长度为 `cooldown_time`，成功不清零；计数**超过**当前错误类型的上限才 cooldown（429 上限 5 → 第 6 次；5xx 上限 3 → 第 4 次；401/404 上限 0 → 第 1 次）。上限要按账号的实际 RPM 设定，见 §5.2 |
 | 切走后不再来回跳 | `session_affinity_repin_on_failover: true`：pin 迁到接管的账号，原账号恢复后也不切回去。例外：Codex 的加密 reasoning 会把会话拉回原账号（§6） |
@@ -321,6 +323,40 @@ curl -sS -o /dev/null -w '%{http_code}\n' --http2 -H 'session_id: abcdefgh12' ht
 
 ---
 
+### 5.5 部署形态：多 pod + HPA，Redis 必需
+
+LiteLLM 始终以**多个 pod、由 HPA 按 CPU 扩缩**的形态部署，所以：
+
+- **必须配置 Redis**：`router_settings.redis_host` / `redis_port` / `redis_password`，用栈内的 ElastiCache Serverless（Valkey），值从 `litellm-env` Secret 注入。不支持不配 Redis 的部署。
+- 有了 Redis，pod 就是**无状态**的：session pin、按 key 的 pin（`wb-` 组）、cooldown 状态、`allowed_fails` 计数和 `prompt_caching` 的前缀 pin 都在 Redis 里。加密 reasoning 和 `previous_response_id` 的亲和把 deployment id 编码在响应本身里，不依赖任何存储。HPA 扩容、缩容、滚动重启、节点回收时，任何一个 session 都不会换账号（§8 `scale-test.sh` 实测）。
+- 不需要在 Envoy、GA 或 Service 上做任何粘性（cookie、一致性哈希、`sessionAffinity: ClientIP`）：请求落到哪个 pod 都一样。
+
+**worker 数在哪里配**：`num_workers` 是 proxy 进程的启动参数，不在 `config.yaml` 里。改两处，保持一致：
+
+- [`values.yaml`](../../values.yaml) 的 `args`：`["--config", "/etc/litellm/config.yaml", "--host", "::", "--num_workers", "4"]`
+- `CloudNativeFormationLitellm.yaml` 中 `LiteLLMValues` 的 `"args"`（同上）
+
+也可以用环境变量 `NUM_WORKERS` 设置；两者都写时以启动参数为准，都不写时默认 1。
+
+两种模式的 session 亲和配置**完全相同**（同一份 `router_settings`，同样必须配 Redis），区别只在 pod 的粒度：
+
+| | `--num_workers 4`（当前默认） | `--num_workers 1` |
+|---|---|---|
+| 每个 pod | 4 个进程，一个 pod 占一台 m8g.xlarge | 1 个进程，pod 更小，一台节点可放多个 |
+| 资源（每 pod） | requests 2 CPU / 10Gi，limits 4 CPU / 10Gi（`values.yaml` 现有规格） | 起步：requests 500m CPU / 2.5Gi，limits 1 CPU / 2.5Gi（内存 request = limit），即 4 worker 规格的 1/4。实测（§8，测试配置）1 worker 实例约 1.05GiB，4 worker 约 5.1GiB，内存基本按进程数线性增长；上线前用生产 `model_list` 实测空载内存再定，至少留 2 倍余量 |
+| HPA | min 3、max 30，CPU 60% | 同样 CPU 60%；要达到同样的总容量，min / max 约为 4 worker 模式的 4 倍（如 min 6、max 120），并保证 min ≥ 2 且分布在不同 AZ |
+| 扩缩粒度 | 每次增减 4 个进程 | 每次增减 1 个进程，更细 |
+| 数据库连接 | `database_connection_pool_limit` 按每个 worker 计：4 × 10 × 30 = 1200 | 1 × 10 × maxReplicas；maxReplicas 放大 4 倍时总数不变，仍要核对 Aurora `max_connections` |
+| 进程内负载 | 4 个 worker 之间由内核分配连接，长流式请求可能让某个 worker 偏忙 | 每个 pod 一个进程，负载均衡完全由 Service / Envoy 完成 |
+| 注意 | — | 不要同时设置 `--max_requests_before_restart`：只有 1 个 worker 时进程回收期间 pod 无法服务，v1.113.0 启动时会对此告警 |
+
+选择建议：
+
+- **默认用 `--num_workers 4`**：现有规格、HPA 和连接数估算都按它测过，pod 数少。
+- 需要更细的扩缩粒度、想用更小的节点，或者希望负载均衡完全交给 Service / Envoy 时，用 `--num_workers 1`，同时按上表同步调整资源、HPA 上下限和连接数估算。
+
+两种模式都要保持本仓库原有的约束：HPA 只按 CPU（内存是固定基线，按内存扩会一直顶在 maxReplicas），`preStop` + `terminationGracePeriodSeconds 660` 保证缩容不切断长流式请求，PDB `maxUnavailable: 1`。
+
 ## 6. 故障语义
 
 只有两件事会让 session 的 pin 迁走：pin 指向的账号**进入 cooldown**，或者它的 deployment **被删除**（`session_affinity_repin_on_failover` 的迁移条件是"不在 cooldown 中的已注册 deployment"，`router_rust/steps/callbacks.py:213-224`）。其他任何失败都只影响当轮。
@@ -340,8 +376,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' --http2 -H 'session_id: abcdefgh12' ht
 | 流式响应中途失败 | 重试和换账号只发生在**第一个字节之前**。Bedrock 的 ThrottlingException 可能出现在事件流内部，这时错误直接返回给客户端（Claude Code / Codex 会自己重试，下一轮仍按 pin 走）。re-pin 只在完整成功的响应之后发生。LiteLLM 有 `enable_mid_stream_fallback_continuation`，本配置未开启 | 不变 |
 | 删除某个账号的 deployment | 视同不可用，该账号上的 session 迁移一次 | 迁到新账号 |
 | 新增账号 | 只接新 session，已有 session 不动 | 不变 |
-| pod 滚动重启、扩缩容 | pin 存在 Redis 里，不受影响 | 不变 |
-| Redis 不可用 | 退化为每个 worker 自己的本地 pin，同一 session 可能落到多个账号（缓存命中率下降，但请求不会失败）。cooldown 状态和失败计数器也退化成每个 worker 一份，所以 `allowed_fails_policy` 的上限实际变成"上限 × pod 数 × worker 数" | 退化 |
+| pod 滚动重启、扩缩容 | pin 存在 Redis 里，pod 无状态，不受影响（§8 `scale-test.sh`：缩容、扩容后 0 个 session 换账号） | 不变 |
+| Redis 故障 | 这是故障，不是可选的运行方式（§5.5）。故障期间请求不会失败，但 session 可能落到多个账号、缓存命中率下降，cooldown 判断也不再全局一致。需要对 Redis 可用性告警并尽快恢复；恢复后 pin 重新生效 | 故障期间不可靠 |
 | session 空闲超过 2h（TTL） | pin 过期，下一轮按 weight 重新分配。此时 Claude 缓存（≤1h）早已失效，没有额外损失 | 重新分配 |
 
 "持续故障时随机落点"是 v1.113.0 的固有行为：在原账号进入 cooldown 之前，每个失败轮次都先打原账号，再从候选里随机挑（原账号仍在候选里），没有"固定备用账号"的选项。`prompt_caching` 有时会让这些轮次落到同一个账号（上次服务过这个前缀的账号），但不保证。把 `allowed_fails` 调小，这个窗口就更短，但对正常限流也更敏感（§5.2）。
@@ -397,6 +433,24 @@ $R TTL  '<key>'   # ≤ 7200，活跃 session 每轮刷新
 ---
 
 ## 8. 本地验证记录（2026-12-08，v1.113.0）
+
+`./session-affinity/scale-test.sh 4` 和 `./session-affinity/scale-test.sh 1`（无状态扩缩容，§5.5）：两个 LiteLLM 实例共享一个 Redis，请求在实例间轮流分发（模拟 Service / Envoy 把请求分到不同 pod）；然后删掉一个实例（缩容），再新起一个实例（扩容），同一批 session 继续发请求。两种模式退出码均为 0：
+
+```
+--num_workers 4
+[PASS] no session split across instances        30 sessions x 8 turns over 2 instances: 0 split, 0 errors
+[PASS] scale-in kept every session on its account   0 sessions left their account, 0 errors
+[PASS] scale-out kept every session on its account  0 sessions left their account, 0 errors
+memory after traffic: 5.17GiB / 5.10GiB per instance
+
+--num_workers 1
+[PASS] no session split across instances        30 sessions x 8 turns over 2 instances: 0 split, 0 errors
+[PASS] scale-in kept every session on its account   0 sessions left their account, 0 errors
+[PASS] scale-out kept every session on its account  0 sessions left their account, 0 errors
+memory after traffic: 1.05GiB / 1.05GiB per instance
+```
+
+内存数字来自测试配置（只有 mock 模型、没有数据库），只用于比较两种模式；生产规格以 `values.yaml` 和线上实测为准。
 
 `./session-affinity/affinity-test.sh`：3 个模拟账号 + Redis + LiteLLM 4 workers，`router_settings` 原样取自 `litellm-config.yaml`。每项故障检查使用独立的模型组，所以各项检查的失败计数器、cooldown 和 pin 互不影响。脚本另外启动一个关闭 `enable_weighted_failover` 的对照实例。全程约 2 分钟，不需要 AWS。退出码 0：
 

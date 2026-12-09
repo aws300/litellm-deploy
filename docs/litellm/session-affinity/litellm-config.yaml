@@ -124,11 +124,12 @@ router_settings:
   # Picks the account for a session's FIRST request only (by weight); every
   # later request of that session is decided by the pin, not by the strategy.
   routing_strategy: simple-shuffle
-  # Required: pins live in Redis so every worker of every pod reads the same
-  # one. Without Redis each worker keeps its own pins and a session lands on up
-  # to (pods x workers) accounts. Cooldowns and allowed_fails counters live in
-  # the same Redis: without it they are per worker too, so every limit below
-  # is multiplied by pods x workers.
+  # Required. LiteLLM always runs as several pods under an HPA (each with
+  # --num_workers 1 or 4, session-affinity.md 5.5), so pins, cooldowns and
+  # allowed_fails counters must live in Redis: every worker of every pod then
+  # reads the same state and the pods themselves hold none, which is what makes
+  # scale-in / scale-out / rolling restarts safe (scale-test.sh). A deployment
+  # without redis_* is not supported.
   redis_host: os.environ/REDIS_HOST
   redis_port: os.environ/REDIS_PORT
   redis_password: os.environ/REDIS_PASSWORD
