@@ -1,0 +1,18 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AssumeBedrockAccountRoles",
+      "Effect": "Allow",
+      "Action": [
+        "sts:AssumeRole",
+        "sts:TagSession"
+      ],
+      "Resource": [
+        "arn:aws:iam::<ACCOUNT_A>:role/litellm-bedrock",
+        "arn:aws:iam::<ACCOUNT_B>:role/litellm-bedrock",
+        "arn:aws:iam::<ACCOUNT_C>:role/litellm-bedrock"
+      ]
+    }
+  ]
+}

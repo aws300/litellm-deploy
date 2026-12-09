@@ -1,0 +1,219 @@
+# LiteLLM v1.113.0 — N Bedrock accounts, one session -> one account.
+#
+# Read with ../session-affinity.md. This file holds only what the multi-account
+# session affinity needs: the per-account deployments and router_settings. Merge
+# it into the proxy_config of ../../../values.yaml (general_settings,
+# litellm_settings, callbacks, prices and model_info stay as they are there).
+# affinity-test.sh boots this exact router_settings block against three mock
+# accounts, so re-run it after editing anything below or bumping the image.
+#
+# Credentials: no access keys. The pod's own role (EKS Pod Identity / IRSA,
+# the stack's PodRoleArn) calls sts:AssumeRole on one role per Bedrock account;
+# the ARNs come from the environment (Secret litellm-env), not from this file.
+
+# Bedrock accounts and model templates, merged into the deployments below.
+# Keep the two disjoint (no key in both): YAML merge precedence then never
+# matters. (A template that itself merges one account and is then merged with
+# another silently keeps the first account's role in PyYAML — every
+# "account" is then the same account.)
+# LiteLLM ignores top-level keys it does not know (verified on v1.113.0).
+# Anchors are merged into litellm_params, so a template may carry prices
+# (input_cost_per_token, ...) but NOT model_info fields (max_tokens, mode,
+# supports_*): those need a second anchor merged into model_info next to the
+# id. The CloudFormation LiteLLMValues is JSON and cannot hold anchors at all;
+# use gen-multi-account.py, which writes the same thing fully expanded.
+x-bedrock-accounts:
+  acct-a: &acct_a
+    aws_role_name: os.environ/BEDROCK_ROLE_ARN_A     # arn:aws:iam::<A>:role/litellm-bedrock
+    aws_external_id: os.environ/BEDROCK_EXTERNAL_ID
+    aws_session_name: litellm-acct-a                 # shows up in account A's CloudTrail
+  acct-b: &acct_b
+    aws_role_name: os.environ/BEDROCK_ROLE_ARN_B
+    aws_external_id: os.environ/BEDROCK_EXTERNAL_ID
+    aws_session_name: litellm-acct-b
+  acct-c: &acct_c
+    aws_role_name: os.environ/BEDROCK_ROLE_ARN_C
+    aws_external_id: os.environ/BEDROCK_EXTERNAL_ID
+    aws_session_name: litellm-acct-c
+
+x-bedrock-models:
+  # Claude 5.x: InvokeModel through the global inference profile; cache points
+  # injected so clients that send no cache_control still get prompt caching.
+  claude-opus-5-5: &claude_opus_5_5
+    model: bedrock/invoke/global.anthropic.claude-opus-5-5
+    aws_region_name: us-west-2
+    cache_control_injection_points:
+      - {location: message, role: system}
+      - {location: message, index: -1}
+  claude-sonnet-5-5: &claude_sonnet_5_5
+    model: bedrock/invoke/global.anthropic.claude-sonnet-5-5
+    aws_region_name: us-west-2
+    cache_control_injection_points:
+      - {location: message, role: system}
+      - {location: message, index: -1}
+  # GPT 6.x / 5.x: bedrock-mantle's OpenAI Responses API (automatic prefix
+  # caching; Codex's prompt_cache_key is passed through). A gpt-5.x model is the
+  # same block with its own model id.
+  gpt-6.1-sol: &gpt_6_1_sol
+    model: bedrock_mantle/openai.gpt-6.1-sol
+    aws_region_name: us-east-1
+  gpt-6-sol: &gpt_6_sol
+    model: bedrock_mantle/openai.gpt-6-sol
+    aws_region_name: us-east-1
+
+# One deployment per (model, account), all under the same model_name.
+# model_info.id is set by hand: a pin stores it, and the automatic id is a hash
+# of litellm_params, so any price / parameter edit would silently re-shuffle
+# every live session once.
+# weight: share of NEW sessions an account receives (set it from the account's
+# Bedrock quota); an existing session never moves because of it.
+model_list:
+  - model_name: claude-opus-5-5
+    litellm_params: {<<: [*claude_opus_5_5, *acct_a], weight: 1}
+    model_info: {id: claude-opus-5-5@acct-a}
+  - model_name: claude-opus-5-5
+    litellm_params: {<<: [*claude_opus_5_5, *acct_b], weight: 1}
+    model_info: {id: claude-opus-5-5@acct-b}
+  - model_name: claude-opus-5-5
+    litellm_params: {<<: [*claude_opus_5_5, *acct_c], weight: 1}
+    model_info: {id: claude-opus-5-5@acct-c}
+  - model_name: claude-sonnet-5-5
+    litellm_params: {<<: [*claude_sonnet_5_5, *acct_a], weight: 1}
+    model_info: {id: claude-sonnet-5-5@acct-a}
+  - model_name: claude-sonnet-5-5
+    litellm_params: {<<: [*claude_sonnet_5_5, *acct_b], weight: 1}
+    model_info: {id: claude-sonnet-5-5@acct-b}
+  - model_name: claude-sonnet-5-5
+    litellm_params: {<<: [*claude_sonnet_5_5, *acct_c], weight: 1}
+    model_info: {id: claude-sonnet-5-5@acct-c}
+  - model_name: gpt-6.1-sol
+    litellm_params: {<<: [*gpt_6_1_sol, *acct_a], weight: 1}
+    model_info: {id: gpt-6.1-sol@acct-a, mode: responses}
+  - model_name: gpt-6.1-sol
+    litellm_params: {<<: [*gpt_6_1_sol, *acct_b], weight: 1}
+    model_info: {id: gpt-6.1-sol@acct-b, mode: responses}
+  - model_name: gpt-6.1-sol
+    litellm_params: {<<: [*gpt_6_1_sol, *acct_c], weight: 1}
+    model_info: {id: gpt-6.1-sol@acct-c, mode: responses}
+  - model_name: gpt-6-sol
+    litellm_params: {<<: [*gpt_6_sol, *acct_a], weight: 1}
+    model_info: {id: gpt-6-sol@acct-a, mode: responses}
+  - model_name: gpt-6-sol
+    litellm_params: {<<: [*gpt_6_sol, *acct_b], weight: 1}
+    model_info: {id: gpt-6-sol@acct-b, mode: responses}
+  - model_name: gpt-6-sol
+    litellm_params: {<<: [*gpt_6_sol, *acct_c], weight: 1}
+    model_info: {id: gpt-6-sol@acct-c, mode: responses}
+
+  # Strict per-key stickiness for clients that send no session id (WorkBuddy if
+  # it cannot set a header): the same accounts under a second name, enabled for
+  # deployment_affinity in model_group_affinity_config below. Point those
+  # clients at "wb-claude-sonnet-5-5" instead of "claude-sonnet-5-5". The name
+  # has no "/" on purpose: WorkBuddy rejects a "/" in a model name (clients.md).
+  - model_name: wb-claude-sonnet-5-5
+    litellm_params: {<<: [*claude_sonnet_5_5, *acct_a], weight: 1}
+    model_info: {id: wb-claude-sonnet-5-5@acct-a}
+  - model_name: wb-claude-sonnet-5-5
+    litellm_params: {<<: [*claude_sonnet_5_5, *acct_b], weight: 1}
+    model_info: {id: wb-claude-sonnet-5-5@acct-b}
+  - model_name: wb-claude-sonnet-5-5
+    litellm_params: {<<: [*claude_sonnet_5_5, *acct_c], weight: 1}
+    model_info: {id: wb-claude-sonnet-5-5@acct-c}
+
+router_settings:
+  # Picks the account for a session's FIRST request only (by weight); every
+  # later request of that session is decided by the pin, not by the strategy.
+  routing_strategy: simple-shuffle
+  # Required: pins live in Redis so every worker of every pod reads the same
+  # one. Without Redis each worker keeps its own pins and a session lands on up
+  # to (pods x workers) accounts. Cooldowns and allowed_fails counters live in
+  # the same Redis: without it they are per worker too, so every limit below
+  # is multiplied by pods x workers.
+  redis_host: os.environ/REDIS_HOST
+  redis_port: os.environ/REDIS_PORT
+  redis_password: os.environ/REDIS_PASSWORD
+  optional_pre_call_checks:
+    # GPT, store:false + encrypted reasoning (Codex): the encrypted items only
+    # decrypt in the account that produced them. LiteLLM tags them with the
+    # deployment id and routes the follow-up back — a correctness pin, it wins.
+    # It follows the FIRST tagged item in the input, so after a failover the
+    # old history pulls the session back once its first account recovers;
+    # while that account cools the reasoning is stripped (not failed).
+    - encrypted_content_affinity
+    # Responses API previous_response_id -> the deployment that created it.
+    - responses_api_deployment_check
+    # The main mechanism: (model group, caller key, session id) -> deployment.
+    - session_affinity
+    # Best effort for requests without a session id: pins by prompt prefix.
+    - prompt_caching
+    # NOT deployment_affinity here: it pins per KEY, and a new session's first
+    # request then inherits the key's account, so every session of a key
+    # (a whole team on a shared key) piles onto one account. It is enabled
+    # for the wb- group only, below.
+  model_group_affinity_config:
+    wb-claude-sonnet-5-5: [deployment_affinity, session_affinity]
+  # Pin lifetime, refreshed on every request of the session (sliding). Longer
+  # than Claude's longest cache TTL (1h): an idle session that comes back after
+  # 1h has lost its cache anyway.
+  deployment_affinity_ttl_seconds: 7200
+  # A session whose account went into cooldown (or was removed) is moved to the
+  # account that served its replacement response, and stays there — no
+  # ping-pong back when the old account recovers, which would rebuild the cache
+  # a second time. Only cooldown or removal moves a pin: a failure that does not
+  # cool the account (a single 429 below the limit, 403, AssumeRole) leaves the
+  # pin where it is. Session pins only — the wb- per-key pins are never moved.
+  session_affinity_repin_on_failover: true
+  # Retries (LiteLLM v1.113.0, rust router-core call.rs / select.rs): a retry
+  # hard-skips the failed deployment ONLY for statuses no retry clears
+  # (400/401/403/404). After a 429 / 5xx / timeout the failed account stays a
+  # candidate: session_affinity stops pinning to it for this request, but
+  # simple-shuffle may pick it again (1/N per retry). Auth / NotFound from
+  # Bedrock are account-side (model not enabled, use-case form missing):
+  # retry them on another account rather than return 401/404 to the user.
+  # Bedrock 500 / 503 arrive as ServiceUnavailableError, not
+  # InternalServerError, hence ServiceUnavailableErrorRetries.
+  num_retries: 2
+  retry_policy:
+    AuthenticationErrorRetries: 2
+    NotFoundErrorRetries: 2
+    BadRequestErrorRetries: 0
+    ContentPolicyViolationErrorRetries: 0
+    RateLimitErrorRetries: 2
+    TimeoutErrorRetries: 1
+    InternalServerErrorRetries: 2
+    ServiceUnavailableErrorRetries: 2
+  # Backstop for the above: once the retries are used up, re-pick the same
+  # group WITHOUT every deployment that already failed this request (instead of
+  # returning the error), as long as one not cooling down remains.
+  # simple-shuffle only.
+  enable_weighted_failover: true
+  # Cooldown = "clearly unavailable", the only state that moves a session's pin
+  # (session_affinity_repin_on_failover re-pins off cooling / removed
+  # deployments only). Verified semantics (health.rs, v1.113.0):
+  # - ONE counter per deployment shared by every error type
+  #   (deployment:<id>:allowed_fails), in Redis, so it counts the failures of
+  #   all sessions on all pods / workers, not one session's;
+  # - fixed window: starts at the first failure, lasts cooldown_time; a
+  #   success does not reset it ("consecutive" does not apply);
+  # - the deployment cools when count > the limit of the error just seen:
+  #   the 6th failure with a 429 at limit 5, the 4th with a 5xx at limit 3;
+  #   mixed errors add up (3 x 429 + 1 x 500 -> cooldown).
+  # Size the limits from the account's real traffic (RPM x share of 429 you
+  # tolerate per cooldown_time), not as "a few blips": at production volume a
+  # busy account sees more than 5 throttles a minute and would move every
+  # session on it. Without this policy a single 429 cools an account at once.
+  # NOT covered by any limit: 403 (AccessDenied: IAM / SCP / model access) and
+  # AssumeRole failures (broken trust policy, wrong ExternalId -> an
+  # APIConnectionError) NEVER cool an account down, so sessions pinned to it
+  # never move and bounce to a random account every turn. Catch those with the
+  # preflight of ../session-affinity.md §4.1, alert on them, and remove the
+  # deployment (removal re-pins).
+  allowed_fails_policy:
+    RateLimitErrorAllowedFails: 5
+    TimeoutErrorAllowedFails: 3
+    InternalServerErrorAllowedFails: 3
+    ServiceUnavailableErrorAllowedFails: 3
+    BadGatewayErrorAllowedFails: 3
+    AuthenticationErrorAllowedFails: 0
+    NotFoundErrorAllowedFails: 0
+  cooldown_time: 60
