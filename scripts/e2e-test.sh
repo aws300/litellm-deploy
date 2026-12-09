@@ -155,7 +155,7 @@ done
 # Every behaviour except the three cached UI ones above must be CachingDisabled.
 nocache=$(jq -r '[.DistributionConfig.DefaultCacheBehavior.CachePolicyId] + [.DistributionConfig.CacheBehaviors.Items[] | select((.PathPattern | startswith("/ui")) or (.PathPattern | startswith("/litellm-asset-prefix/")) | not) | .CachePolicyId] | unique | join(",")' <<<"$pol")
 if [[ $nocache == 4135ea2d-6df8-44a3-9df3-4b5a84be39ad ]]; then ok "default + API prefixes use CachingDisabled"; else bad "API behaviours use cache policies $nocache"; fi
-# v1.106.6 serves the UI's assets under /litellm-asset-prefix/, not /ui/.
+# v1.113.0 serves the UI's assets under /litellm-asset-prefix/, not /ui/.
 asset=$(curl -sS -m 30 "$CF/ui/" | grep -o '/litellm-asset-prefix/_next/static/[^"]*\.js' | head -1 || true)
 [[ -n $asset ]] || bad "no /litellm-asset-prefix/_next/static/*.js referenced by /ui/"
 for u in "$CF/ui/" "$CF$asset"; do

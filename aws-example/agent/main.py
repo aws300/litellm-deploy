@@ -1,6 +1,6 @@
 """aws-example agent: a Strands agent on Amazon Bedrock AgentCore Runtime.
 
-LiteLLM reaches it two ways, with two payload shapes (LiteLLM v1.106.6):
+LiteLLM reaches it two ways, with two payload shapes (LiteLLM v1.106.6; unchanged in v1.113.0):
   - /a2a/aws-example (Agents page, A2A clients): LiteLLM's bedrock_agentcore A2A
     provider forwards the A2A JSON-RPC envelope unchanged —
     {"jsonrpc": "2.0", "id": ..., "method": "message/send" | "message/stream",

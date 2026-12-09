@@ -1,6 +1,6 @@
 # aws-example：在 LiteLLM 中接入 AWS 生态
 
-把四项 AWS 能力接入 `CloudNativeFormationLitellm.yaml` 部署出的 LiteLLM（v1.106.6），所有对象统一命名 `aws-example`。
+把四项 AWS 能力接入 `CloudNativeFormationLitellm.yaml` 部署出的 LiteLLM（v1.113.0），所有对象统一命名 `aws-example`。
 
 | # | LiteLLM 功能 | AWS 服务 | 脚本 | 调用方式（经 GA 或 CloudFront 域名，虚拟 key） |
 |---|---|---|---|---|
